@@ -1,9 +1,13 @@
 import { NextResponse } from 'next/server';
+import mongoose from 'mongoose';
 import connectToDatabase from '@/utils/db';
 import Candidate, { CANDIDATE_STATUSES, CandidateStatus } from '@/models/Candidate';
 import RecruitingCompany from '@/models/RecruitingCompany';
 import { cookies } from 'next/headers';
 import { verifyToken } from '@/utils/jwt';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 async function getAuthPayload() {
   const cookieStore = await cookies();
@@ -31,17 +35,38 @@ export async function GET(req: Request) {
 
     if (companyId) {
       if (payload.role === 'recruiter') {
-        const company = await RecruitingCompany.findOne({ _id: companyId, createdBy: payload.id });
+        const userObjId = mongoose.Types.ObjectId.isValid(payload.id)
+          ? new mongoose.Types.ObjectId(payload.id)
+          : payload.id;
+        const company = await RecruitingCompany.findOne({
+          _id: companyId,
+          $or: [{ createdBy: payload.id }, { createdBy: userObjId }],
+        });
         if (!company) {
           return NextResponse.json({ error: 'Company not found or access denied' }, { status: 404 });
         }
       }
-      conditions.push({ companyId });
+      const compObjId = mongoose.Types.ObjectId.isValid(companyId)
+        ? new mongoose.Types.ObjectId(companyId)
+        : companyId;
+      conditions.push({
+        $or: [{ companyId }, { companyId: compObjId }],
+      });
     } else if (payload.role === 'recruiter') {
-      const myCompanies = await RecruitingCompany.find({ createdBy: payload.id }, { _id: 1 }).lean();
+      const userObjId = mongoose.Types.ObjectId.isValid(payload.id)
+        ? new mongoose.Types.ObjectId(payload.id)
+        : payload.id;
+      const myCompanies = await RecruitingCompany.find(
+        { $or: [{ createdBy: payload.id }, { createdBy: userObjId }] },
+        { _id: 1 }
+      ).lean();
       const myCompanyIds = myCompanies.map((c: any) => c._id);
       conditions.push({
-        $or: [{ createdBy: payload.id }, { companyId: { $in: myCompanyIds } }],
+        $or: [
+          { createdBy: payload.id },
+          { createdBy: userObjId },
+          { companyId: { $in: myCompanyIds } },
+        ],
       });
     }
 
@@ -80,7 +105,17 @@ export async function GET(req: Request) {
 
     const candidates = await Candidate.find(filter).sort(sortOption).lean();
 
-    return NextResponse.json({ candidates }, { status: 200 });
+    return NextResponse.json(
+      { candidates },
+      {
+        status: 200,
+        headers: {
+          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+          Pragma: 'no-cache',
+          Expires: '0',
+        },
+      }
+    );
   } catch (error: any) {
     return NextResponse.json({ error: error.message || 'Failed to fetch candidates' }, { status: 500 });
   }
@@ -109,7 +144,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Company not found' }, { status: 404 });
     }
 
-    if (payload.role === 'recruiter' && company.createdBy?.toString() !== payload.id) {
+    const creatorId = String(company.createdBy?._id || company.createdBy || '');
+    if (payload.role === 'recruiter' && creatorId !== String(payload.id)) {
       return NextResponse.json(
         { error: 'Forbidden: You cannot add candidates to another recruiter\'s company' },
         { status: 403 }
@@ -123,17 +159,24 @@ export async function POST(req: Request) {
       status = 'Applied';
     }
 
+    const userObjId = mongoose.Types.ObjectId.isValid(payload.id)
+      ? new mongoose.Types.ObjectId(payload.id)
+      : payload.id;
+    const compObjId = mongoose.Types.ObjectId.isValid(companyId)
+      ? new mongoose.Types.ObjectId(companyId)
+      : companyId;
+
     const candidate = new Candidate({
       name: name.trim(),
       phno: phno.trim(),
       email: email.trim(),
       role: role.trim(),
-      companyId,
+      companyId: compObjId,
       companyName: companyName.trim(),
       status,
       joiningDate: joiningDate?.trim() || '',
       notes: notes?.trim() || '',
-      createdBy: payload.id,
+      createdBy: userObjId,
     });
 
     await candidate.save();

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/src/context/AuthContext';
 import AuthBoundary from '@/src/components/auth/AuthBoundary';
@@ -20,6 +20,9 @@ import {
   ChevronRight,
   TrendingUp,
   X,
+  Trash2,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 
 interface Company {
@@ -33,14 +36,15 @@ interface Company {
   activeCount?: number;
   selectedCount?: number;
   createdAt: string;
+  createdBy?: any;
 }
 
 export default function RecruiterDashboard() {
-  const { isAuthInitialized, fetchWithAuth } = useAuth();
+  const { isAuthInitialized, fetchWithAuth, user } = useAuth();
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
-  const dataFetched = useRef(false);
+  const lastLoadedUser = useRef<string | null>(null);
 
   // New Company Modal state
   const [showModal, setShowModal] = useState(false);
@@ -54,10 +58,36 @@ export default function RecruiterDashboard() {
   });
   const [errorMsg, setErrorMsg] = useState('');
 
-  const loadCompanies = async () => {
+  // Delete Company Modal state
+  const [deleteModalCompany, setDeleteModalCompany] = useState<Company | null>(null);
+  const [deletingCompany, setDeletingCompany] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+
+  const handleDeleteCompany = async () => {
+    if (!deleteModalCompany) return;
+    setDeletingCompany(true);
+    setDeleteError('');
+    try {
+      const res = await fetchWithAuth(`/api/recruiter/companies/${deleteModalCompany._id}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete company');
+      }
+      setCompanies((prev) => prev.filter((c) => c._id !== deleteModalCompany._id));
+      setDeleteModalCompany(null);
+    } catch (err: any) {
+      setDeleteError(err.message || 'Error deleting company');
+    } finally {
+      setDeletingCompany(false);
+    }
+  };
+
+  const loadCompanies = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await fetchWithAuth('/api/recruiter/companies');
+      const res = await fetchWithAuth('/api/recruiter/companies', { cache: 'no-store' });
       const data = await res.json();
       if (res.ok) {
         setCompanies(data.companies || []);
@@ -67,13 +97,16 @@ export default function RecruiterDashboard() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [fetchWithAuth]);
 
   useEffect(() => {
-    if (!isAuthInitialized || dataFetched.current) return;
-    dataFetched.current = true;
-    loadCompanies();
-  }, [isAuthInitialized, fetchWithAuth]);
+    if (!isAuthInitialized) return;
+    const currentUserId = user?.id || user?._id || user?.email || 'anon';
+    if (lastLoadedUser.current !== currentUserId) {
+      lastLoadedUser.current = currentUserId;
+      loadCompanies();
+    }
+  }, [isAuthInitialized, user, loadCompanies]);
 
   const handleCreateCompany = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,6 +176,39 @@ export default function RecruiterDashboard() {
             <Plus className="w-5 h-5" /> Add Partner Company
           </button>
         </div>
+
+        {/* Workspace Scope Banner */}
+        {user?.role === 'recruiter' && (
+          <div className="flex items-center gap-3 px-4 py-3 bg-blue-50/80 dark:bg-blue-900/20 border border-blue-200/80 dark:border-blue-800/60 rounded-2xl text-xs text-blue-900 dark:text-blue-200 shadow-sm">
+            <div className="w-8 h-8 rounded-xl bg-blue-100 dark:bg-blue-900/40 flex items-center justify-center flex-shrink-0 text-blue-600 dark:text-blue-400">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="font-bold text-sm">
+                Private Recruiter Workspace: <span className="text-purple-600 dark:text-purple-400">{user?.name || user?.email}</span>
+              </p>
+              <p className="text-blue-700 dark:text-blue-300 mt-0.5">
+                Strict workspace isolation active. You only see companies and candidate pipelines created under your recruiter account.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {user?.role === 'super_admin' && (
+          <div className="flex items-center gap-3 px-4 py-3 bg-purple-50/80 dark:bg-purple-900/20 border border-purple-200/80 dark:border-purple-800/60 rounded-2xl text-xs text-purple-900 dark:text-purple-200 shadow-sm">
+            <div className="w-8 h-8 rounded-xl bg-purple-100 dark:bg-purple-900/40 flex items-center justify-center flex-shrink-0 text-purple-600 dark:text-purple-400">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="font-bold text-sm">
+                Super Admin Global View: <span className="text-purple-600 dark:text-purple-400">All Recruiter Companies</span>
+              </p>
+              <p className="text-purple-700 dark:text-purple-300 mt-0.5">
+                Viewing all companies across all recruiters. Log in with individual recruiter accounts to verify private recruiter isolation.
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Stats Row */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -246,9 +312,23 @@ export default function RecruiterDashboard() {
                       <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-purple-500 to-indigo-600 text-white font-black text-lg flex items-center justify-center uppercase shadow-md shadow-purple-500/20">
                         {comp.name.substring(0, 2)}
                       </div>
-                      <div className="flex items-center gap-1.5 px-3 py-1 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 rounded-full text-xs font-bold">
-                        <Users className="w-3.5 h-3.5" />
-                        <span>{comp.candidateCount || 0} Candidates</span>
+                      <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5 px-3 py-1 bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 rounded-full text-xs font-bold">
+                          <Users className="w-3.5 h-3.5" />
+                          <span>{comp.candidateCount || 0} Candidates</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDeleteModalCompany(comp);
+                          }}
+                          className="p-1.5 rounded-xl text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 transition-all opacity-70 group-hover:opacity-100"
+                          title={`Delete ${comp.name}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
 
@@ -256,6 +336,11 @@ export default function RecruiterDashboard() {
                       <h3 className="text-xl font-black text-gray-900 dark:text-white group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors">
                         {comp.name}
                       </h3>
+                      {comp.createdBy && typeof comp.createdBy === 'object' && (comp.createdBy.name || comp.createdBy.email) && (
+                        <div className="text-[11px] font-semibold text-purple-600 dark:text-purple-400 flex items-center gap-1 mt-0.5">
+                          <span>Created by: {comp.createdBy.name || comp.createdBy.email}</span>
+                        </div>
+                      )}
                       {comp.description && (
                         <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 line-clamp-2">
                           {comp.description}
@@ -402,6 +487,57 @@ export default function RecruiterDashboard() {
                   </button>
                 </div>
               </form>
+            </div>
+          </div>
+        )}
+        {/* Modal: Delete Confirmation */}
+        {deleteModalCompany && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
+            <div className="bg-white dark:bg-gray-800 rounded-3xl border border-gray-100 dark:border-gray-700 shadow-2xl max-w-md w-full p-6 relative animate-in zoom-in-95 duration-200">
+              <div className="w-12 h-12 rounded-2xl bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 flex items-center justify-center mb-4">
+                <Trash2 className="w-6 h-6" />
+              </div>
+              <h3 className="text-xl font-black text-gray-900 dark:text-white mb-2">
+                Delete &ldquo;{deleteModalCompany.name}&rdquo;?
+              </h3>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mb-6 leading-relaxed">
+                Are you sure you want to delete this company? All candidate records ({deleteModalCompany.candidateCount || 0} candidates) associated with this company will also be permanently deleted. This action cannot be undone.
+              </p>
+
+              {deleteError && (
+                <div className="mb-4 p-3 rounded-xl bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-400 text-xs font-bold border border-red-100 dark:border-red-800">
+                  {deleteError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={deletingCompany}
+                  onClick={() => {
+                    setDeleteModalCompany(null);
+                    setDeleteError('');
+                  }}
+                  className="px-5 py-2.5 rounded-xl text-sm font-bold text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingCompany}
+                  onClick={handleDeleteCompany}
+                  className="px-5 py-2.5 rounded-xl text-sm font-bold bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white shadow-md shadow-red-500/20 active:scale-95 transition-all flex items-center gap-2"
+                >
+                  {deletingCompany ? (
+                    <>
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      Deleting...
+                    </>
+                  ) : (
+                    'Yes, Delete Company'
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         )}

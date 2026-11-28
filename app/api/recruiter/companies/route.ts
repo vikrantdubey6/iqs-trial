@@ -1,9 +1,13 @@
 import { NextResponse } from 'next/server';
+import mongoose from 'mongoose';
 import connectToDatabase from '@/utils/db';
 import RecruitingCompany from '@/models/RecruitingCompany';
 import Candidate from '@/models/Candidate';
 import { cookies } from 'next/headers';
 import { verifyToken } from '@/utils/jwt';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 async function getAuthPayload() {
   const cookieStore = await cookies();
@@ -22,9 +26,18 @@ export async function GET() {
     if (!payload) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
     // Fetch companies: recruiters only see companies they created; super_admins see all
-    const query = payload.role === 'recruiter' ? { createdBy: payload.id } : {};
+    let query: Record<string, any> = {};
+    if (payload.role === 'recruiter') {
+      const userObjId = mongoose.Types.ObjectId.isValid(payload.id)
+        ? new mongoose.Types.ObjectId(payload.id)
+        : payload.id;
+      query = {
+        $or: [{ createdBy: payload.id }, { createdBy: userObjId }],
+      };
+    }
     const companies = await RecruitingCompany.find(query)
       .sort({ createdAt: -1 })
+      .populate('createdBy', 'name email')
       .lean();
 
     // Attach candidate counts and stats per company
@@ -48,7 +61,17 @@ export async function GET() {
       })
     );
 
-    return NextResponse.json({ companies: companiesWithStats }, { status: 200 });
+    return NextResponse.json(
+      { companies: companiesWithStats },
+      {
+        status: 200,
+        headers: {
+          'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+          Pragma: 'no-cache',
+          Expires: '0',
+        },
+      }
+    );
   } catch (error: any) {
     return NextResponse.json({ error: error.message || 'Failed to fetch companies' }, { status: 500 });
   }
@@ -67,13 +90,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Company name is required' }, { status: 400 });
     }
 
+    const userObjId = mongoose.Types.ObjectId.isValid(payload.id)
+      ? new mongoose.Types.ObjectId(payload.id)
+      : payload.id;
+
     const company = new RecruitingCompany({
       name: name.trim(),
       industry: industry?.trim() || '',
       location: location?.trim() || '',
       website: website?.trim() || '',
       description: description?.trim() || '',
-      createdBy: payload.id,
+      createdBy: userObjId,
     });
 
     await company.save();
